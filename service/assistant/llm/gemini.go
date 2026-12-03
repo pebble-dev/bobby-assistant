@@ -24,6 +24,8 @@ import (
 	"github.com/pebble-dev/bobby-assistant/service/assistant/config"
 	"google.golang.org/api/iterator"
 	"google.golang.org/genai"
+	"google.golang.org/genai/interactions/models/decisions"
+	"google.golang.org/genai/interactions/models/operations"
 )
 
 type geminiService struct {
@@ -32,8 +34,9 @@ type geminiService struct {
 
 var geminiModels = map[Model]string{
 	ModelDefault: "gemini-3.5-flash-lite",
-	ModelLite:    "models/gemini-2.5-flash-lite",
 }
+
+const geminiDecisionModel = "gemini-decision-1"
 
 func newGeminiService(ctx context.Context) (Service, error) {
 	return newGeminiServiceWithConfig(ctx, &genai.ClientConfig{
@@ -98,17 +101,59 @@ func (g *geminiService) StreamChat(ctx context.Context, req *Request) iter.Seq2[
 	}
 }
 
-func (g *geminiService) Complete(ctx context.Context, req *Request) (*Response, error) {
-	cfg := geminiConfig(req)
-	if req.ResponseSchema != nil {
-		cfg.ResponseMIMEType = "application/json"
-		cfg.ResponseSchema = toGeminiSchema(req.ResponseSchema)
+func (g *geminiService) Decide(ctx context.Context, req *DecisionRequest) (*DecisionResponse, error) {
+	questions := make(map[string]decisions.Question, len(req.Questions))
+	for id, q := range req.Questions {
+		questions[id] = decisions.NewQuestion(decisions.ChoiceQuestion{
+			Instructions: decisions.NewChoiceQuestionInstructions(q.Instructions),
+			Criteria:     q.Criteria,
+		})
 	}
-	resp, err := g.client.Models.GenerateContent(ctx, geminiModels[req.Model], toGeminiContents(req.Messages), cfg)
+
+	resp, err := g.client.Decisions.Create(ctx, operations.CreateDecisionRequest{
+		Body: decisions.CreateDecisionRequest{
+			Model:     geminiDecisionModel,
+			Input:     decisions.NewInput(req.Input),
+			Questions: questions,
+		},
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &Response{Text: resp.Text(), Usage: fromGeminiUsage(resp.UsageMetadata)}, nil
+
+	cdr := resp.GetCreateDecisionResponse()
+	if cdr == nil {
+		return nil, errors.New("empty decision response")
+	}
+
+	out := &DecisionResponse{
+		Answers: make(map[string]DecisionChoiceAnswer, len(cdr.GetAnswers())),
+	}
+	for id, ans := range cdr.GetAnswers() {
+		if ans.ChoiceAnswer != nil {
+			out.Answers[id] = DecisionChoiceAnswer{
+				Choice:        ans.ChoiceAnswer.Choice,
+				Confidence:    ans.ChoiceAnswer.Confidence,
+				Probabilities: ans.ChoiceAnswer.Probabilities,
+			}
+		}
+	}
+
+	if u := cdr.GetUsage(); u != nil {
+		usage := &Usage{}
+		if v := u.GetTotalInputTokens(); v != nil {
+			usage.InputTokens = *v
+		}
+		if v := u.GetTotalCachedTokens(); v != nil {
+			usage.CachedInputTokens = *v
+		}
+		if v := u.GetTotalOutputTokens(); v != nil {
+			usage.OutputTokens = *v
+		}
+		out.Usage = usage
+	}
+
+	return out, nil
 }
 
 func geminiConfig(req *Request) *genai.GenerateContentConfig {

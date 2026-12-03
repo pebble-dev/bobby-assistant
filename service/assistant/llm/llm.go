@@ -86,8 +86,6 @@ type Model string
 const (
 	// ModelDefault is the primary assistant model.
 	ModelDefault Model = "default"
-	// ModelLite is a fast, cheap model for auxiliary tasks like the verifier.
-	ModelLite Model = "lite"
 )
 
 // ThinkingLevel configures reasoning effort for thinking-capable models.
@@ -114,8 +112,6 @@ type Request struct {
 	Temperature  *float32
 	// Tools the model may call
 	Tools []*FunctionDeclaration
-	// ResponseSchema forces the model to reply with JSON matching the schema.
-	ResponseSchema *Schema
 	// ThinkingLevel configures reasoning effort; ThinkingLevelDefault uses provider default.
 	ThinkingLevel ThinkingLevel
 }
@@ -127,16 +123,32 @@ type Chunk struct {
 	Usage            *Usage
 }
 
-type Response struct {
-	Text  string
-	Usage *Usage
+type DecisionChoiceQuestion struct {
+	Instructions string
+	Criteria     map[string]string
+}
+
+type DecisionRequest struct {
+	Input     string
+	Questions map[string]DecisionChoiceQuestion
+}
+
+type DecisionChoiceAnswer struct {
+	Choice        string
+	Confidence    float64
+	Probabilities map[string]float64
+}
+
+type DecisionResponse struct {
+	Answers map[string]DecisionChoiceAnswer
+	Usage   *Usage
 }
 
 type Service interface {
 	// StreamChat streams a chat response. A non-nil error ends the stream.
 	StreamChat(ctx context.Context, req *Request) iter.Seq2[*Chunk, error]
-	// Complete returns a full response in one shot.
-	Complete(ctx context.Context, req *Request) (*Response, error)
+	// Decide evaluates closed-set decision questions against a shared input.
+	Decide(ctx context.Context, req *DecisionRequest) (*DecisionResponse, error)
 }
 
 // New returns a Service for the provider named in the config, defaulting to Gemini right now
