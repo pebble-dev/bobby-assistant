@@ -38,6 +38,9 @@ func newGeminiService(ctx context.Context) (Service, error) {
 	client, err := genai.NewClient(ctx, &genai.ClientConfig{
 		APIKey:  config.GetConfig().GeminiKey,
 		Backend: genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{
+			APIVersion: "v1beta",
+		},
 	})
 	if err != nil {
 		return nil, err
