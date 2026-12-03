@@ -163,17 +163,15 @@ func (ps *PromptSession) Run(ctx context.Context) {
 			}
 			systemPrompt := ps.generateSystemPrompt(ctx)
 			streamCtx, streamSpan := beeline.StartSpan(ctx, "chat_stream")
-			temperature := float32(0.5)
-			zero := int32(0)
 			s := llmService.StreamChat(streamCtx, &llm.Request{
-				Model:          llm.ModelDefault,
-				SystemPrompt:   systemPrompt,
-				Messages:       messages,
-				Temperature:    &temperature,
-				Tools:          tools,
-				ThinkingBudget: &zero,
+				Model:         llm.ModelDefault,
+				SystemPrompt:  systemPrompt,
+				Messages:      messages,
+				Tools:         tools,
+				ThinkingLevel: llm.ThinkingLevelMinimal,
 			})
-			var functionCall *llm.FunctionCall
+			var functionCallParts []*llm.Part
+			var textThoughtSignature []byte
 			content := ""
 			var usageData *llm.Usage
 			bufferedContent := ""
@@ -193,9 +191,11 @@ func (ps *PromptSession) Run(ctx context.Context) {
 					usageData = chunk.Usage
 				}
 				ourContent := fixUnsupportedCharacters(chunk.Text)
-				if chunk.FunctionCall != nil {
-					fc := *chunk.FunctionCall
-					functionCall = &fc
+				if len(chunk.ThoughtSignature) > 0 {
+					textThoughtSignature = chunk.ThoughtSignature
+				}
+				if len(chunk.FunctionCalls) > 0 {
+					functionCallParts = append(functionCallParts, chunk.FunctionCalls...)
 				}
 				if bufferedContent != "" {
 					bufferedContent += ourContent
@@ -287,47 +287,54 @@ func (ps *PromptSession) Run(ctx context.Context) {
 					totalOutputTokens += usageData.OutputTokens
 				}
 			}
+			var assistantParts []*llm.Part
 			if len(strings.TrimSpace(content)) > 0 {
-				messages = append(messages, &llm.Content{
-					Parts: []*llm.Part{{Text: content}},
-					Role:  llm.RoleAssistant,
+				assistantParts = append(assistantParts, &llm.Part{
+					Text:             content,
+					ThoughtSignature: textThoughtSignature,
 				})
 			}
-			if functionCall != nil {
+			assistantParts = append(assistantParts, functionCallParts...)
+			if len(assistantParts) > 0 {
 				messages = append(messages, &llm.Content{
-					Role: llm.RoleAssistant,
-					Parts: []*llm.Part{
-						{FunctionCall: functionCall},
-					},
+					Role:  llm.RoleAssistant,
+					Parts: assistantParts,
 				})
-				log.Printf("calling function %s\n", functionCall.Name)
-				fnBytes, _ := json.Marshal(functionCall.Args)
-				fnArgs := string(fnBytes)
-				if err := ps.conn.Write(ctx, websocket.MessageText, []byte("f"+functions.SummariseFunction(functionCall.Name, fnArgs))); err != nil {
-					log.Printf("write to websocket failed: %v\n", err)
-					return false, err
-				}
-				var result string
-				var err error
-				if functions.IsAction(functionCall.Name) {
-					result, err = functions.CallAction(ctx, qt, functionCall.Name, fnArgs, ps.conn)
-				} else {
-					result, err = functions.CallFunction(ctx, qt, functionCall.Name, fnArgs)
-				}
-				if err != nil {
-					log.Printf("call function failed: %v\n", err)
-					result = "failed to call function: " + err.Error()
-				}
-				var mapResult map[string]any
-				_ = json.Unmarshal([]byte(result), &mapResult)
-				messages = append(messages, &llm.Content{
-					Role: llm.RoleFunction,
-					Parts: []*llm.Part{
-						{FunctionResponse: &llm.FunctionResponse{
-							Name:     functionCall.Name,
+			}
+			if len(functionCallParts) > 0 {
+				var responseParts []*llm.Part
+				for _, fcPart := range functionCallParts {
+					fc := fcPart.FunctionCall
+					log.Printf("calling function %s\n", fc.Name)
+					fnBytes, _ := json.Marshal(fc.Args)
+					fnArgs := string(fnBytes)
+					if err := ps.conn.Write(ctx, websocket.MessageText, []byte("f"+functions.SummariseFunction(fc.Name, fnArgs))); err != nil {
+						log.Printf("write to websocket failed: %v\n", err)
+						return false, err
+					}
+					var result string
+					var err error
+					if functions.IsAction(fc.Name) {
+						result, err = functions.CallAction(ctx, qt, fc.Name, fnArgs, ps.conn)
+					} else {
+						result, err = functions.CallFunction(ctx, qt, fc.Name, fnArgs)
+					}
+					if err != nil {
+						log.Printf("call function failed: %v\n", err)
+						result = "failed to call function: " + err.Error()
+					}
+					var mapResult map[string]any
+					_ = json.Unmarshal([]byte(result), &mapResult)
+					responseParts = append(responseParts, &llm.Part{
+						FunctionResponse: &llm.FunctionResponse{
+							Name:     fc.Name,
 							Response: mapResult,
-						}},
-					},
+						},
+					})
+				}
+				messages = append(messages, &llm.Content{
+					Role:  llm.RoleFunction,
+					Parts: responseParts,
 				})
 				return true, nil
 			}
@@ -402,33 +409,11 @@ func fixUnsupportedCharacters(s string) string {
 func (ps *PromptSession) storeThread(ctx context.Context, messages []*llm.Content) error {
 	ctx, span := beeline.StartSpan(ctx, "store_thread")
 	defer span.Send()
-	var toStore []persistence.SerializedMessage
-	for _, m := range messages {
-		if len(m.Parts) != 0 {
-			if m.Role == llm.RoleUser || m.Role == llm.RoleAssistant {
-				sm := persistence.SerializedMessage{
-					Role:         m.Role,
-					Content:      m.Parts[0].Text,
-					FunctionCall: m.Parts[0].FunctionCall,
-				}
-				if sm.FunctionCall != nil || len(strings.TrimSpace(m.Parts[0].Text)) > 0 {
-					toStore = append(toStore, sm)
-				}
-			} else if m.Role == llm.RoleFunction && m.Parts[0].FunctionResponse != nil {
-				fr := *m.Parts[0].FunctionResponse
-				fnInfo := functions.GetFunctionRegistration(fr.Name)
-				if fnInfo != nil && fnInfo.RedactOutputInChatHistory {
-					fr.Response = map[string]any{"redacted": "redacted to reduce context size, call again if necessary"}
-				}
-				toStore = append(toStore, persistence.SerializedMessage{
-					Role:             m.Role,
-					FunctionResponse: &fr,
-				})
-			}
-		}
-	}
 	threadContext := query.ThreadContextFromContext(ctx)
-	threadContext.Messages = toStore
+	threadContext.Messages = persistence.SerializeMessages(messages, func(name string) bool {
+		fnInfo := functions.GetFunctionRegistration(name)
+		return fnInfo != nil && fnInfo.RedactOutputInChatHistory
+	})
 	return persistence.StoreThread(ctx, ps.redis, threadContext)
 }
 
@@ -443,17 +428,5 @@ func (ps *PromptSession) restoreContext(ctx context.Context, oldThreadId string)
 }
 
 func (ps *PromptSession) restoreThread(threadContext *persistence.ThreadContext) []*llm.Content {
-	var result []*llm.Content
-	for _, m := range threadContext.Messages {
-		role := m.Role
-		// Threads stored before the provider abstraction used Gemini's "model" role.
-		if role == "model" {
-			role = llm.RoleAssistant
-		}
-		result = append(result, &llm.Content{
-			Parts: []*llm.Part{{Text: m.Content, FunctionCall: m.FunctionCall, FunctionResponse: m.FunctionResponse}},
-			Role:  role,
-		})
-	}
-	return result
+	return persistence.DeserializeMessages(threadContext.Messages)
 }
