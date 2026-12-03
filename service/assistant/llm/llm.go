@@ -72,6 +72,7 @@ type Part struct {
 	Text             string            `json:"text,omitempty"`
 	FunctionCall     *FunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *FunctionResponse `json:"functionResponse,omitempty"`
+	ThoughtSignature []byte            `json:"thoughtSignature,omitempty"`
 }
 
 type Content struct {
@@ -89,6 +90,17 @@ const (
 	ModelLite Model = "lite"
 )
 
+// ThinkingLevel configures reasoning effort for thinking-capable models.
+type ThinkingLevel string
+
+const (
+	ThinkingLevelDefault ThinkingLevel = ""
+	ThinkingLevelMinimal ThinkingLevel = "minimal"
+	ThinkingLevelLow     ThinkingLevel = "low"
+	ThinkingLevelMedium  ThinkingLevel = "medium"
+	ThinkingLevelHigh    ThinkingLevel = "high"
+)
+
 type Usage struct {
 	InputTokens       int
 	CachedInputTokens int
@@ -104,15 +116,15 @@ type Request struct {
 	Tools []*FunctionDeclaration
 	// ResponseSchema forces the model to reply with JSON matching the schema.
 	ResponseSchema *Schema
-	// ThinkingBudget limits reasoning tokens; 0 disables thinking entirely.
-	// Nil uses the provider's default behaviour.
-	ThinkingBudget *int32
+	// ThinkingLevel configures reasoning effort; ThinkingLevelDefault uses provider default.
+	ThinkingLevel ThinkingLevel
 }
 
 type Chunk struct {
-	Text         string
-	FunctionCall *FunctionCall
-	Usage        *Usage
+	Text             string
+	FunctionCalls    []*Part
+	ThoughtSignature []byte
+	Usage            *Usage
 }
 
 type Response struct {

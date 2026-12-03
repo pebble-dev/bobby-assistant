@@ -17,6 +17,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"strings"
 
@@ -30,18 +31,22 @@ type geminiService struct {
 }
 
 var geminiModels = map[Model]string{
-	ModelDefault: "models/gemini-2.5-flash",
+	ModelDefault: "gemini-3.5-flash-lite",
 	ModelLite:    "models/gemini-2.5-flash-lite",
 }
 
 func newGeminiService(ctx context.Context) (Service, error) {
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+	return newGeminiServiceWithConfig(ctx, &genai.ClientConfig{
 		APIKey:  config.GetConfig().GeminiKey,
 		Backend: genai.BackendGeminiAPI,
 		HTTPOptions: genai.HTTPOptions{
 			APIVersion: "v1beta",
 		},
 	})
+}
+
+func newGeminiServiceWithConfig(ctx context.Context, cfg *genai.ClientConfig) (*geminiService, error) {
+	client, err := genai.NewClient(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +55,12 @@ func newGeminiService(ctx context.Context) (Service, error) {
 
 func (g *geminiService) StreamChat(ctx context.Context, req *Request) iter.Seq2[*Chunk, error] {
 	return func(yield func(*Chunk, error) bool) {
-		s := g.client.Models.GenerateContentStream(ctx, geminiModels[req.Model], toGeminiContents(req.Messages), geminiConfig(req))
+		model, ok := geminiModels[req.Model]
+		if !ok {
+			yield(nil, fmt.Errorf("unknown model %q", req.Model))
+			return
+		}
+		s := g.client.Models.GenerateContentStream(ctx, model, toGeminiContents(req.Messages), geminiConfig(req))
 		for resp, err := range s {
 			if errors.Is(err, iterator.Done) {
 				return
@@ -62,9 +72,22 @@ func (g *geminiService) StreamChat(ctx context.Context, req *Request) iter.Seq2[
 			chunk := &Chunk{Usage: fromGeminiUsage(resp.UsageMetadata)}
 			if len(resp.Candidates) > 0 && resp.Candidates[0].Content != nil {
 				for _, p := range resp.Candidates[0].Content.Parts {
-					chunk.Text += p.Text
+					if p.Thought {
+						continue
+					}
 					if p.FunctionCall != nil {
-						chunk.FunctionCall = &FunctionCall{Name: p.FunctionCall.Name, Args: p.FunctionCall.Args}
+						chunk.FunctionCalls = append(chunk.FunctionCalls, &Part{
+							FunctionCall: &FunctionCall{
+								Name: p.FunctionCall.Name,
+								Args: p.FunctionCall.Args,
+							},
+							ThoughtSignature: p.ThoughtSignature,
+						})
+					} else {
+						chunk.Text += p.Text
+						if len(p.ThoughtSignature) > 0 {
+							chunk.ThoughtSignature = p.ThoughtSignature
+						}
 					}
 				}
 			}
@@ -107,13 +130,28 @@ func geminiConfig(req *Request) *genai.GenerateContentConfig {
 		}
 		cfg.Tools = []*genai.Tool{{FunctionDeclarations: decls}}
 	}
-	if req.ThinkingBudget != nil {
+	if req.ThinkingLevel != ThinkingLevelDefault {
 		cfg.ThinkingConfig = &genai.ThinkingConfig{
 			IncludeThoughts: false,
-			ThinkingBudget:  req.ThinkingBudget,
+			ThinkingLevel:   toGeminiThinkingLevel(req.ThinkingLevel),
 		}
 	}
 	return cfg
+}
+
+func toGeminiThinkingLevel(level ThinkingLevel) genai.ThinkingLevel {
+	switch level {
+	case ThinkingLevelMinimal:
+		return genai.ThinkingLevelMinimal
+	case ThinkingLevelLow:
+		return genai.ThinkingLevelLow
+	case ThinkingLevelMedium:
+		return genai.ThinkingLevelMedium
+	case ThinkingLevelHigh:
+		return genai.ThinkingLevelHigh
+	default:
+		return genai.ThinkingLevelUnspecified
+	}
 }
 
 func toGeminiContents(messages []*Content) []*genai.Content {
@@ -121,7 +159,10 @@ func toGeminiContents(messages []*Content) []*genai.Content {
 	for _, m := range messages {
 		var parts []*genai.Part
 		for _, p := range m.Parts {
-			gp := &genai.Part{Text: p.Text}
+			gp := &genai.Part{
+				Text:             p.Text,
+				ThoughtSignature: p.ThoughtSignature,
+			}
 			if p.FunctionCall != nil {
 				gp.FunctionCall = &genai.FunctionCall{Name: p.FunctionCall.Name, Args: p.FunctionCall.Args}
 			}
@@ -136,10 +177,14 @@ func toGeminiContents(messages []*Content) []*genai.Content {
 }
 
 func toGeminiRole(r Role) string {
-	if r == RoleAssistant {
-		return "model"
+	switch r {
+	case RoleAssistant:
+		return genai.RoleModel
+	case RoleFunction:
+		return genai.RoleUser
+	default:
+		return string(r)
 	}
-	return string(r)
 }
 
 func toGeminiSchema(s *Schema) *genai.Schema {
@@ -171,6 +216,6 @@ func fromGeminiUsage(u *genai.GenerateContentResponseUsageMetadata) *Usage {
 	return &Usage{
 		InputTokens:       int(u.PromptTokenCount),
 		CachedInputTokens: int(u.CachedContentTokenCount),
-		OutputTokens:      int(u.CandidatesTokenCount),
+		OutputTokens:      int(u.CandidatesTokenCount + u.ThoughtsTokenCount),
 	}
 }

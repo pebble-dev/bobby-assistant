@@ -22,6 +22,7 @@ import (
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/util"
 	"github.com/redis/go-redis/v9"
+	"strings"
 	"time"
 )
 
@@ -30,6 +31,7 @@ type SerializedMessage struct {
 	Content          string                `json:"content"`
 	FunctionCall     *llm.FunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *llm.FunctionResponse `json:"functionResponse,omitempty"`
+	ThoughtSignature []byte                `json:"thoughtSignature,omitempty"`
 }
 
 type StoredContext struct {
@@ -46,6 +48,62 @@ type ThreadContext struct {
 
 func NewContext() *ThreadContext {
 	return &ThreadContext{}
+}
+
+func SerializeMessages(messages []*llm.Content, shouldRedact func(fnName string) bool) []SerializedMessage {
+	var toStore []SerializedMessage
+	for _, m := range messages {
+		for _, p := range m.Parts {
+			if m.Role == llm.RoleUser || m.Role == llm.RoleAssistant {
+				sm := SerializedMessage{
+					Role:             m.Role,
+					Content:          p.Text,
+					FunctionCall:     p.FunctionCall,
+					ThoughtSignature: p.ThoughtSignature,
+				}
+				if sm.FunctionCall != nil || len(strings.TrimSpace(p.Text)) > 0 {
+					toStore = append(toStore, sm)
+				}
+			} else if m.Role == llm.RoleFunction && p.FunctionResponse != nil {
+				fr := *p.FunctionResponse
+				if shouldRedact != nil && shouldRedact(fr.Name) {
+					fr.Response = map[string]any{"redacted": "redacted to reduce context size, call again if necessary"}
+				}
+				toStore = append(toStore, SerializedMessage{
+					Role:             m.Role,
+					FunctionResponse: &fr,
+					ThoughtSignature: p.ThoughtSignature,
+				})
+			}
+		}
+	}
+	return toStore
+}
+
+func DeserializeMessages(serialized []SerializedMessage) []*llm.Content {
+	var result []*llm.Content
+	for _, m := range serialized {
+		role := m.Role
+		// Threads stored before the provider abstraction used Gemini's "model" role.
+		if role == "model" {
+			role = llm.RoleAssistant
+		}
+		part := &llm.Part{
+			Text:             m.Content,
+			FunctionCall:     m.FunctionCall,
+			FunctionResponse: m.FunctionResponse,
+			ThoughtSignature: m.ThoughtSignature,
+		}
+		if len(result) > 0 && result[len(result)-1].Role == role {
+			result[len(result)-1].Parts = append(result[len(result)-1].Parts, part)
+			continue
+		}
+		result = append(result, &llm.Content{
+			Parts: []*llm.Part{part},
+			Role:  role,
+		})
+	}
+	return result
 }
 
 func LoadThread(ctx context.Context, r *redis.Client, id string) (*ThreadContext, error) {
