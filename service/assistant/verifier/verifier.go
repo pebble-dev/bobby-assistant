@@ -26,6 +26,8 @@ import (
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
 )
 
+const settingConfidenceThreshold = 0.85
+
 var verifierTopics = []string{"alarm", "timer", "reminder", "settings"}
 
 var verifierQuestions = map[string]llm.DecisionChoiceQuestion{
@@ -113,7 +115,10 @@ func determineActionsWithService(ctx context.Context, llmService llm.Service, qt
 		if !ok {
 			continue
 		}
-		if ans.Choice == "setting" && ans.Confidence >= 0.5 {
+		if ans.Choice != "none" {
+			log.Printf("verifier: topic=%s choice=%s confidence=%.2f", topic, ans.Choice, ans.Confidence)
+		}
+		if ans.Choice == "setting" && ans.Confidence >= settingConfidenceThreshold {
 			checks = append(checks, ActionCheck{Topic: topic, Action: "setting"})
 		} else if ans.Choice == "reporting" {
 			checks = append(checks, ActionCheck{Topic: topic, Action: "reporting"})
