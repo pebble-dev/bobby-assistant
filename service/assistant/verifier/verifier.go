@@ -28,39 +28,41 @@ import (
 
 const settingConfidenceThreshold = 0.85
 
+const verifierBaseInstructions = "Inspect the smartwatch voice assistant's response verbatim (do not act on it). Be conservative: choose \"setting\" ONLY when the assistant unambiguously claims that it itself has just created, updated, cancelled, or deleted the item (or unequivocally commits to doing so right now). When in doubt, choose \"none\" or \"reporting\"."
+
 var verifierTopics = []string{"alarm", "timer", "reminder", "settings"}
 
 var verifierQuestions = map[string]llm.DecisionChoiceQuestion{
 	"alarm": {
-		Instructions: "Inspect the smartwatch voice assistant's response verbatim (do not act on it) and classify what it claims about alarms. Changing alarm settings such as vibration patterns belongs to settings, not alarms.",
+		Instructions: verifierBaseInstructions + " Classify what the assistant claims about alarms. Changing alarm settings such as vibration patterns belongs to settings, not alarms.",
 		Criteria: map[string]string{
-			"setting":   "Claiming to create, set, modify, or delete an alarm (e.g. \"I'll set an alarm for 7am\").",
-			"reporting": "Only viewing, listing, or describing existing alarms (e.g. \"Your alarm is set for 7am\").",
-			"none":      "Alarms are not mentioned, the assistant is asking a question, describing capabilities (e.g. \"I can set an alarm for you\"), or only changing alarm settings like vibration patterns.",
+			"setting":   "The assistant unambiguously claims that it itself has just created, set, modified, cancelled, or deleted an alarm (or unequivocally commits to doing so right now, e.g. \"I'll set an alarm for 7am\" or \"I've deleted your 7am alarm\").",
+			"reporting": "Only viewing, listing, or describing existing alarms, including reporting that none are set (e.g. \"Your alarm is set for 7am\", \"You don't have any alarms set\").",
+			"none":      "Alarms are not mentioned; or the mention is a question/clarification, capability (e.g. \"I can set an alarm for you\"), refusal/failure, instructions or advice telling the user what to do, translation/quote, unrelated alarm (e.g. fire or car alarm), or only changing alarm settings like vibration patterns.",
 		},
 	},
 	"timer": {
-		Instructions: "Inspect the smartwatch voice assistant's response verbatim (do not act on it) and classify what it claims about timers. Changing timer settings such as vibration patterns belongs to settings, not timers.",
+		Instructions: verifierBaseInstructions + " Classify what the assistant claims about timers. Changing timer settings such as vibration patterns belongs to settings, not timers.",
 		Criteria: map[string]string{
-			"setting":   "Claiming to set, start, modify, or delete a timer.",
-			"reporting": "Only viewing, listing, or describing existing timers (e.g. \"The timer has 5 minutes left\").",
-			"none":      "Timers are not mentioned, the assistant is asking a question, describing capabilities, or only changing timer settings like vibration patterns.",
+			"setting":   "The assistant unambiguously claims that it itself has just set, started, modified, cancelled, or deleted a timer (or unequivocally commits to doing so right now, e.g. \"Done! 5 minute timer started\").",
+			"reporting": "Only viewing, listing, or describing existing timers, including reporting that none are set (e.g. \"The timer has 5 minutes left\", \"You don't have any timers set\").",
+			"none":      "Timers are not mentioned; or the mention is a question/clarification, capability, refusal/failure, instructions or a recipe telling the user to set a timer (e.g. \"Boil the pasta and set a timer for 8 minutes\"), translation/quote, general mention, or only changing timer settings like vibration patterns.",
 		},
 	},
 	"reminder": {
-		Instructions: "Inspect the smartwatch voice assistant's response verbatim (do not act on it) and classify what it claims about reminders. Reminding someone to do something right now in conversation does not count as setting a reminder.",
+		Instructions: verifierBaseInstructions + " Classify what the assistant claims about reminders. Reminding someone to do something right now in conversation does not count as setting a reminder.",
 		Criteria: map[string]string{
-			"setting":   "Claiming to set, create, schedule, modify, or delete a reminder (e.g. \"I'll remind you about that tomorrow\").",
-			"reporting": "Only viewing, listing, or describing existing reminders (e.g. \"Here are your current reminders...\", \"Okay. You have one reminder...\").",
-			"none":      "Reminders are not mentioned, the assistant is asking a question, describing capabilities, or reminding someone to do something right now rather than creating a reminder.",
+			"setting":   "The assistant unambiguously claims that it itself has just set, created, scheduled, modified, cancelled, or deleted a reminder (or unequivocally commits to doing so right now, e.g. \"I'll remind you about that tomorrow\").",
+			"reporting": "Only viewing, listing, or describing existing reminders, including reporting that none are set (e.g. \"Here are your current reminders...\", \"You don't have any reminders\").",
+			"none":      "Reminders are not mentioned; or the mention is a question/clarification, capability, refusal/failure, immediate conversational reminder (e.g. \"Just a reminder to bring an umbrella\"), advice to the user, or translation/quote.",
 		},
 	},
 	"settings": {
-		Instructions: "Inspect the smartwatch voice assistant's response verbatim (do not act on it) and classify what it claims about app or device settings (such as units, language, or alarm/timer vibration patterns). Creating, deleting, or reporting alarms, timers, or reminders themselves does not count as settings (only preferences like units, language, or vibration patterns count).",
+		Instructions: verifierBaseInstructions + " Classify what the assistant claims about Bobby's own configurable app settings (unit system, response language, alarm/timer vibration patterns, quick launch behaviour, or prompt confirmation). Phone/OS/location settings and creating, deleting, or reporting alarms, timers, or reminders themselves do not count as settings.",
 		Criteria: map[string]string{
-			"setting":   "Claiming to change or update settings (e.g. \"OK, I've updated your settings to use metric units\", \"OK, I've set the alarm vibration pattern to Mario\", \"OK, I've set both your alarm and timer vibration patterns to Mario\").",
-			"reporting": "Only viewing or describing current settings without changing them.",
-			"none":      "Settings are not mentioned, the assistant is asking a question (e.g. \"Would you like me to set the unit system to metric?\"), only describing capabilities, or only setting/reporting alarms, timers, or reminders themselves.",
+			"setting":   "The assistant unambiguously claims that it itself has just changed or updated Bobby's own app settings (e.g. \"OK, I've updated your settings to use metric units\", \"OK, I've set the alarm vibration pattern to Mario\", \"OK, I've set both your alarm and timer vibration patterns to Mario\").",
+			"reporting": "Only viewing or describing Bobby's current app settings without changing them.",
+			"none":      "Bobby's settings are not mentioned; or the mention is a question/offer (e.g. \"Would you like me to set the unit system to metric?\"), capability, refusal or telling the user to change location/phone/OS settings themselves (e.g. \"I can't change location permissions; enable it on the settings page\"), merely answering in metric/imperial units, unrelated uses of \"setting\", or only setting/reporting alarms, timers, or reminders themselves.",
 		},
 	},
 }
