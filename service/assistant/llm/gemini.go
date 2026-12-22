@@ -36,7 +36,7 @@ var geminiModels = map[Model]string{
 	ModelDefault: "gemini-3.5-flash-lite",
 }
 
-const geminiDecisionModel = "gemini-decision-1"
+const geminiDecisionModel = "gemini-decision-2"
 
 func newGeminiService(ctx context.Context) (Service, error) {
 	return newGeminiServiceWithConfig(ctx, &genai.ClientConfig{
