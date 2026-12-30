@@ -8,7 +8,6 @@ import (
 	"github.com/pebble-dev/bobby-assistant/service/assistant/util/mapbox"
 	"github.com/umahmood/haversine"
 
-	"github.com/honeycombio/beeline-go"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
 )
 
@@ -55,8 +54,8 @@ func getLocationThought(args any) string {
 }
 
 func getLocationImpl(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
-	ctx, span := beeline.StartSpan(ctx, "get_location")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "get_location")
+	defer span.End()
 	arg := args.(*GetLocationInput)
 	location, err := mapbox.GeocodeWithContext(ctx, arg.PlaceName)
 	if err != nil {

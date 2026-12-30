@@ -15,27 +15,53 @@
 package main
 
 import (
-	"github.com/honeycombio/beeline-go"
-	"github.com/honeycombio/beeline-go/wrappers/hnynethttp"
-	"github.com/pebble-dev/bobby-assistant/service/assistant"
-	"github.com/pebble-dev/bobby-assistant/service/assistant/config"
-	"github.com/pebble-dev/bobby-assistant/service/assistant/util/redact"
-	"github.com/pebble-dev/bobby-assistant/service/assistant/util/storage"
+	"context"
 	"log"
 	"net/http"
+
+	"github.com/pebble-dev/bobby-assistant/service/assistant"
+	"github.com/pebble-dev/bobby-assistant/service/assistant/util/redact"
+	"github.com/pebble-dev/bobby-assistant/service/assistant/util/storage"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/sdk/resource"
+	"go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.21.0"
 )
 
 func main() {
-	beeline.Init(beeline.Config{
-		WriteKey:    config.GetConfig().HoneycombKey,
-		Dataset:     "rws",
-		ServiceName: "bobby",
-		PresendHook: redact.CleanHoneycomb,
-	})
-	defer beeline.Close()
-	http.DefaultTransport = hnynethttp.WrapRoundTripper(http.DefaultTransport)
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
+	ctx := context.Background()
+
+	exporter, err := otlptracehttp.New(ctx)
+	if err != nil {
+		return err
+	}
+
+	tp := trace.NewTracerProvider(
+		trace.WithBatcher(redact.Exporter{SpanExporter: exporter}), // redacts on export
+		trace.WithResource(resource.NewWithAttributes(
+			semconv.SchemaURL,
+			semconv.ServiceName("bobby"),
+		)),
+	)
+	otel.SetTracerProvider(tp)
+	defer tp.Shutdown(ctx)
+
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		propagation.TraceContext{}, propagation.Baggage{},
+	))
+	http.DefaultTransport = otelhttp.NewTransport(http.DefaultTransport)
+
 	service := assistant.NewService(storage.GetRedis())
 	addr := "0.0.0.0:8080"
 	log.Printf("Listening on %s.", addr)
-	log.Fatal(service.ListenAndServe(addr))
+	return service.ListenAndServe(addr)
 }

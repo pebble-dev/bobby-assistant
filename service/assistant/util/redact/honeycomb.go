@@ -1,9 +1,13 @@
 package redact
 
 import (
+	"context"
 	"golang.org/x/exp/slices"
 	"net/url"
 	"regexp"
+
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 var sensitiveQueryParams = []string{
@@ -69,4 +73,53 @@ func CleanHoneycomb(data map[string]any) {
 			data["request.url"] = cleanUrl(urlStr)
 		}
 	}
+}
+
+// Exporter scrubs sensitive HTTP attributes before delegating to the real exporter.
+// Wrap it around the OTLP exporter: trace.WithBatcher(redact.Exporter{exporter}).
+type Exporter struct{ sdktrace.SpanExporter }
+
+func (e Exporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	out := make([]sdktrace.ReadOnlySpan, len(spans))
+	for i, s := range spans {
+		out[i] = redactSpan(s)
+	}
+	return e.SpanExporter.ExportSpans(ctx, out)
+}
+
+// span overrides Attributes() on an otherwise-unchanged ReadOnlySpan.
+type span struct {
+	sdktrace.ReadOnlySpan
+	attrs []attribute.KeyValue
+}
+
+func (s span) Attributes() []attribute.KeyValue { return s.attrs }
+
+func redactSpan(s sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
+	attrs := s.Attributes()
+	out := make([]attribute.KeyValue, 0, len(attrs))
+	for _, a := range attrs {
+		if a.Value.Type() == attribute.STRING {
+			if v, ok := cleanAttr(string(a.Key), a.Value.AsString()); ok {
+				a.Value = attribute.StringValue(v)
+			}
+		}
+		out = append(out, a)
+	}
+	return span{s, out}
+}
+
+// cleanAttr maps OTel attribute names to the cleaner for that value.
+func cleanAttr(key, val string) (string, bool) {
+	switch key {
+	case "url.query":
+		return redactQuery(val), true
+	case "url.path":
+		return cleanPath(val), true
+	case "url.full", "http.url", "http.target":
+		// url.full (client) and http.target (legacy server) carry path+query
+		// together, so cleanUrl covers both the mapbox path and the params.
+		return cleanUrl(val), true
+	}
+	return "", false
 }

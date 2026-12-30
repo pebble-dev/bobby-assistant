@@ -20,7 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/query"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
@@ -104,13 +105,14 @@ func findRouteThought(args any) string {
 }
 
 func resolveLocation(ctx context.Context, location string) (*routingpb.Waypoint, error) {
-	ctx, span := beeline.StartSpan(ctx, "resolve_location")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "resolve_location")
+	defer span.End()
 	// The routing API only accepts things that actually look like addresses, so we do a text search to resolve to a
 	// place ID first. Conveniently, Google doesn't actually charge for this, as long as we only ask for place IDs.
 	placeService, err := places.NewService(ctx)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	userLocation := query.LocationFromContext(ctx)
@@ -133,11 +135,13 @@ func resolveLocation(ctx context.Context, location string) (*routingpb.Waypoint,
 		PageSize:     1,
 	}).Fields("places.id").Do()
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	if len(results.Places) == 0 {
-		span.AddField("error", "no results found")
+		span.SetAttributes(attribute.String("error", "no results found"))
+		span.SetStatus(codes.Error, "no results found")
 		return nil, fmt.Errorf("no results found for %q", location)
 	}
 	return &routingpb.Waypoint{
@@ -148,21 +152,24 @@ func resolveLocation(ctx context.Context, location string) (*routingpb.Waypoint,
 }
 
 func placeIdToName(ctx context.Context, qt *quota.Tracker, placeId string) (displayName, placeType, address string, err error) {
-	ctx, span := beeline.StartSpan(ctx, "place_id_to_name")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "place_id_to_name")
+	defer span.End()
 	placeService, err := places.NewService(ctx)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return "", "", "", err
 	}
 	// somehow, knowing the name of a place is "pro", not "essential"
 	if err := qt.ChargeUserOrGlobalQuota(ctx, "gplaces_details_pro", 5000, quota.GPlacesLookupProCredits); err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return "", "", "", err
 	}
 	result, err := placeService.Places.Get("places/" + placeId).Fields("displayName,primaryTypeDisplayName,shortFormattedAddress").Do()
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return "", "", "", err
 	}
 	if result.DisplayName != nil {
@@ -223,8 +230,8 @@ func nullableTimestrampFromString(timeStr string) (*timestamppb.Timestamp, error
 }
 
 func findRoute(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
-	ctx, span := beeline.StartSpan(ctx, "find_route")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "find_route")
+	defer span.End()
 	arg := args.(*RoutingQuery)
 
 	origin, err := waypointFromString(ctx, arg.Origin)
@@ -255,7 +262,8 @@ func findRoute(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
 
 	err = quotaTracker.ChargeUserOrGlobalQuota(ctx, "gmaps_route", 5000, quota.RouteCalculationCredits)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Error{Error: "Error charging quota: " + err.Error()}
 	}
 

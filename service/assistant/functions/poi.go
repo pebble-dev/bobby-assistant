@@ -17,7 +17,8 @@ package functions
 import (
 	"context"
 	"fmt"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/query"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
@@ -79,8 +80,8 @@ func searchPoiThought(args any) string {
 }
 
 func searchPoi(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
-	ctx, span := beeline.StartSpan(ctx, "search_poi")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "search_poi")
+	defer span.End()
 	threadContext := query.ThreadContextFromContext(ctx)
 	poiQuery := args.(*util.POIQuery)
 	if threadContext.ContextStorage.PoiQuery != nil && poiQuery.Equal(threadContext.ContextStorage.PoiQuery) {
@@ -89,12 +90,13 @@ func searchPoi(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
 			Results: threadContext.ContextStorage.POIs,
 		}
 	}
-	span.AddField("query", poiQuery.Query)
+	span.SetAttributes(attribute.String("query", poiQuery.Query))
 	location := query.LocationFromContext(ctx)
 	if poiQuery.Location != "" {
 		coords, err := mapbox.GeocodeWithContext(ctx, poiQuery.Location)
 		if err != nil {
-			span.AddField("error", err)
+			span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 			return Error{Error: "Error finding location: " + err.Error()}
 		}
 		location = &query.Location{
@@ -103,19 +105,22 @@ func searchPoi(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
 		}
 	}
 	if location == nil {
-		span.AddField("error", "no location provided")
+		span.SetAttributes(attribute.String("error", "no location provided"))
+		span.SetStatus(codes.Error, "no location provided")
 		return Error{Error: "Either the user must enable location in settings, or an explicit location parameter must be provided"}
 	}
 
 	placeService, err := places.NewService(ctx)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Error{Error: "Error creating places service: " + err.Error()}
 	}
 	log.Printf("Searching for POIs matching %q", poiQuery.Query)
 	err = quotaTracker.ChargeUserOrGlobalQuota(ctx, "gplaces_text_search", 1000, quota.PoiSearchCredits)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return Error{Error: "Error charging quota: " + err.Error()}
 	}
 	results, err := placeService.Places.SearchText(&places.GoogleMapsPlacesV1SearchTextRequest{
@@ -141,7 +146,8 @@ func searchPoi(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
 	).Do()
 
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		log.Printf("Failed to search for POIs: %v", err)
 		return Error{Error: "Error searching for POIs: " + err.Error()}
 	}

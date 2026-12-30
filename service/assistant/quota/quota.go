@@ -17,12 +17,15 @@ package quota
 import (
 	"context"
 	"fmt"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"log"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
+
+var tracer = otel.Tracer("github.com/pebble-dev/bobby-assistant/service/assistant/quota")
 
 // one credit is worth $0.000000025.
 const InputTokenCredits = 12
@@ -61,8 +64,8 @@ func (q *Tracker) ChargeOutputQuota(ctx context.Context, tokenCount int) (credit
 }
 
 func (q *Tracker) GetQuota(ctx context.Context) (used, remaining int, err error) {
-	ctx, span := beeline.StartSpan(ctx, "get_quota")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "get_quota")
+	defer span.End()
 	result := q.redis.Get(ctx, keyForUserQuota(q.userId))
 	if result.Err() == redis.Nil {
 		return 0, MonthlyQuotaCredits, nil
@@ -83,22 +86,25 @@ func keyForUserQuota(user int) string {
 }
 
 func (q *Tracker) chargeCredits(ctx context.Context, user, credits int) (int, error) {
-	ctx, span := beeline.StartSpan(ctx, "charge_credits")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "charge_credits")
+	defer span.End()
 	result := q.redis.IncrBy(ctx, keyForUserQuota(user), int64(credits))
 	if result.Err() != nil {
-		span.AddField("error", result.Err())
+		span.RecordError(result.Err())
+		span.SetStatus(codes.Error, result.Err().Error())
 		return 0, result.Err()
 	}
 	i, err := result.Uint64()
 	if err != nil {
-		span.AddField("error", result.Err())
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return 0, err
 	}
 	if int(i) == credits {
 		_, err = q.redis.Expire(ctx, keyForUserQuota(user), 45*24*time.Hour).Result()
 		if err != nil {
-			span.AddField("error", result.Err())
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
 			return 0, err
 		}
 	}
@@ -112,8 +118,8 @@ func (q *Tracker) ChargeCredits(ctx context.Context, credits int) error {
 }
 
 func (q *Tracker) ChargeUserOrGlobalQuota(ctx context.Context, quotaType string, globalMax int, userCredits int) error {
-	ctx, span := beeline.StartSpan(ctx, "charge_user_or_global_quota")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "charge_user_or_global_quota")
+	defer span.End()
 	// Try charging the global quota first
 	charged, err := q.ChargeGlobalQuota(ctx, quotaType, globalMax)
 	if err != nil {
@@ -126,7 +132,8 @@ func (q *Tracker) ChargeUserOrGlobalQuota(ctx context.Context, quotaType string,
 	// Charge the user for the function call.
 	err = q.ChargeCredits(ctx, userCredits)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return err
 	}
 	return nil
@@ -135,21 +142,23 @@ func (q *Tracker) ChargeUserOrGlobalQuota(ctx context.Context, quotaType string,
 // MaybeChargeGlobalQuota charges a single point against a global monthly quota and returns true, if the quota is below
 // max; otherwise still charges it but returns false.
 func (q *Tracker) ChargeGlobalQuota(ctx context.Context, quotaType string, max int) (bool, error) {
-	ctx, span := beeline.StartSpan(ctx, "maybe_charge_global_quota")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "maybe_charge_global_quota")
+	defer span.End()
 	// The quota key is per month, so we use the current month and year as a prefix.
 	now := time.Now()
 	quotaKey := fmt.Sprintf("global_quota:%02d%02d:%s", now.Year()%100, now.Month(), quotaType)
 	result := q.redis.Incr(ctx, quotaKey)
 	if result.Err() != nil {
-		span.AddField("error", result.Err())
+		span.RecordError(result.Err())
+		span.SetStatus(codes.Error, result.Err().Error())
 		return false, result.Err()
 	}
 	// If the quota is 1 (i.e. we are the first to set it), set the expiration to 45 days so it eventually cleans up.
 	if result.Val() == 1 {
 		_, err := q.redis.Expire(ctx, quotaKey, 45*24*time.Hour).Result()
 		if err != nil {
-			span.AddField("error", result.Err())
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
 			return false, err
 		}
 	}

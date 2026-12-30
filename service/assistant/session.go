@@ -17,7 +17,10 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/consent"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/persistence"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
@@ -37,6 +40,8 @@ import (
 	"github.com/redis/go-redis/v9"
 	"nhooyr.io/websocket"
 )
+
+var tracer = otel.Tracer("github.com/pebble-dev/bobby-assistant/service/assistant")
 
 type PromptSession struct {
 	conn             *websocket.Conn
@@ -128,9 +133,11 @@ func (ps *PromptSession) Run(ctx context.Context) {
 		_ = ps.conn.Close(websocket.StatusInternalError, "get user info failed")
 		return
 	}
-	beeline.AddField(ctx, "user_id", user.UserId)
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.Int("user_id", user.UserId))
 	if !user.HasSubscription {
-		beeline.AddField(ctx, "error", "no subscription")
+		span.SetAttributes(attribute.String("error", "no subscription"))
+		span.SetStatus(codes.Error, "no subscription")
 		log.Printf("user %d has no subscription\n", user.UserId)
 		_ = ps.conn.Close(websocket.StatusPolicyViolation, "You need an active Rebble subscription to use Bobby.")
 		return
@@ -154,15 +161,15 @@ func (ps *PromptSession) Run(ctx context.Context) {
 	iterations := 0
 	for {
 		cont, err := func() (bool, error) {
-			ctx, span := beeline.StartSpan(ctx, "chat_iteration")
-			defer span.Send()
+			ctx, span := tracer.Start(ctx, "chat_iteration")
+			defer span.End()
 			iterations++
 			var tools []*llm.FunctionDeclaration
 			if iterations <= 10 {
 				tools = functions.GetFunctionDefinitionsForCapabilities(query.SupportedActionsFromContext(ctx))
 			}
 			systemPrompt := ps.generateSystemPrompt(ctx)
-			streamCtx, streamSpan := beeline.StartSpan(ctx, "chat_stream")
+			streamCtx, streamSpan := tracer.Start(ctx, "chat_stream")
 			s := llmService.StreamChat(streamCtx, &llm.Request{
 				Model:         llm.ModelDefault,
 				SystemPrompt:  systemPrompt,
@@ -179,12 +186,13 @@ func (ps *PromptSession) Run(ctx context.Context) {
 		read_loop:
 			for chunk, err := range s {
 				if err != nil {
-					streamSpan.AddField("error", err)
+					streamSpan.RecordError(err)
+					streamSpan.SetStatus(codes.Error, err.Error())
 					log.Printf("recv from LLM provider failed: %v\n", err)
 					// This comes up when the provider is over capacity, which does happen sometimes.
 					// There's nothing we can really do here, though we could blame them instead of ourselves.
 					_ = ps.conn.Close(websocket.StatusInternalError, "Bobby is unavailable right now. Please try again in a few moments.")
-					streamSpan.Send()
+					streamSpan.End()
 					return false, err
 				}
 				if chunk.Usage != nil {
@@ -259,7 +267,8 @@ func (ps *PromptSession) Run(ctx context.Context) {
 								w += " "
 							}
 							if err := ps.conn.Write(streamCtx, websocket.MessageText, []byte("c"+w)); err != nil {
-								streamSpan.AddField("error", err)
+								streamSpan.RecordError(err)
+								streamSpan.SetStatus(codes.Error, err.Error())
 								log.Printf("write to websocket failed: %v\n", err)
 								break read_loop
 							}
@@ -269,7 +278,7 @@ func (ps *PromptSession) Run(ctx context.Context) {
 				}
 				content += ourContent
 			}
-			streamSpan.Send()
+			streamSpan.End()
 			if usageData != nil {
 				if usageData.InputTokens != 0 {
 					_, err = qt.ChargeInputQuota(ctx, usageData.InputTokens, usageData.CachedInputTokens)
@@ -356,7 +365,7 @@ func (ps *PromptSession) Run(ctx context.Context) {
 		log.Printf("find lies failed: %v\n", err)
 	}
 	if len(lies) > 0 {
-		beeline.AddField(ctx, "lies", lies)
+		span.SetAttributes(attribute.StringSlice("lies", lies))
 		log.Printf("lies detected: %v\n", lies)
 		var formattedLies []string
 		for _, l := range lies {
@@ -385,10 +394,12 @@ func (ps *PromptSession) Run(ctx context.Context) {
 		log.Printf("write to websocket failed: %v\n", err)
 	}
 
-	beeline.AddField(ctx, "total_input_tokens", totalInputTokens)
-	beeline.AddField(ctx, "total_output_tokens", totalOutputTokens)
-	beeline.AddField(ctx, "total_cached_output_tokens", totalCachedInputTokens)
-	beeline.AddField(ctx, "total_cost", (totalInputTokens-totalCachedInputTokens)*quota.InputTokenCredits+totalCachedInputTokens*quota.CachedInputTokenCredits+totalOutputTokens*quota.OutputTokenCredits)
+	span.SetAttributes(
+		attribute.Int("total_input_tokens", totalInputTokens),
+		attribute.Int("total_output_tokens", totalOutputTokens),
+		attribute.Int("total_cached_output_tokens", totalCachedInputTokens),
+		attribute.Int("total_cost", (totalInputTokens-totalCachedInputTokens)*quota.InputTokenCredits+totalCachedInputTokens*quota.CachedInputTokenCredits+totalOutputTokens*quota.OutputTokenCredits),
+	)
 	if err := ps.storeThread(ctx, messages); err != nil {
 		log.Printf("store thread failed: %v\n", err)
 		_ = ps.conn.Close(websocket.StatusInternalError, "store thread failed")
@@ -407,8 +418,8 @@ func fixUnsupportedCharacters(s string) string {
 }
 
 func (ps *PromptSession) storeThread(ctx context.Context, messages []*llm.Content) error {
-	ctx, span := beeline.StartSpan(ctx, "store_thread")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "store_thread")
+	defer span.End()
 	threadContext := query.ThreadContextFromContext(ctx)
 	threadContext.Messages = persistence.SerializeMessages(messages, func(name string) bool {
 		fnInfo := functions.GetFunctionRegistration(name)

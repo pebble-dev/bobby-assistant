@@ -18,13 +18,16 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/google/uuid"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/util"
 	"github.com/redis/go-redis/v9"
 	"strings"
 	"time"
 )
+
+var tracer = otel.Tracer("github.com/pebble-dev/bobby-assistant/service/assistant/persistence")
 
 type SerializedMessage struct {
 	Role             llm.Role              `json:"role"`
@@ -107,8 +110,8 @@ func DeserializeMessages(serialized []SerializedMessage) []*llm.Content {
 }
 
 func LoadThread(ctx context.Context, r *redis.Client, id string) (*ThreadContext, error) {
-	ctx, span := beeline.StartSpan(ctx, "load_thread")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "load_thread")
+	defer span.End()
 	j, err := r.Get(ctx, "thread:"+id).Result()
 	if err != nil {
 		return nil, err
@@ -121,11 +124,12 @@ func LoadThread(ctx context.Context, r *redis.Client, id string) (*ThreadContext
 }
 
 func StoreThread(ctx context.Context, r *redis.Client, thread *ThreadContext) error {
-	ctx, span := beeline.StartSpan(ctx, "store_thread")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "store_thread")
+	defer span.End()
 	j, err := json.Marshal(thread)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return err
 	}
 	r.Set(ctx, "thread:"+thread.ThreadId.String(), j, 10*time.Minute)

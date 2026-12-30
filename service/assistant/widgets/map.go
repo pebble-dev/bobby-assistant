@@ -6,7 +6,8 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"fmt"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/config"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/query"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
@@ -21,6 +22,8 @@ import (
 	"strconv"
 	"strings"
 )
+
+var tracer = otel.Tracer("github.com/pebble-dev/bobby-assistant/service/assistant/widgets")
 
 //go:embed google2bit.png
 var googleLogo2BitBytes []byte
@@ -157,12 +160,14 @@ func routeWidget(ctx context.Context, qt *quota.Tracker) (*MapWidget, error) {
 }
 
 func generateRouteMap(ctx context.Context, polyline string) (image.Image, error) {
-	ctx, span := beeline.StartSpan(ctx, "generate_route_map")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "generate_route_map")
+	defer span.End()
 	lineLocations, err := gmaps.DecodePolyline(polyline)
 	if err != nil {
-		span.AddField("error", fmt.Errorf("error decoding polyline: %w", err))
-		return nil, fmt.Errorf("error decoding polyline: %w", err)
+		decodeErr := fmt.Errorf("error decoding polyline: %w", err)
+		span.RecordError(decodeErr)
+		span.SetStatus(codes.Error, decodeErr.Error())
+		return nil, decodeErr
 	}
 
 	mapMarkers := []gmaps.Marker{
@@ -215,8 +220,8 @@ func generateRouteMap(ctx context.Context, polyline string) (image.Image, error)
 func generateMap(ctx context.Context, markers map[string]util.Coords, userLocation *util.Coords) (image.Image, error) {
 	// For legal reasons, we *must* use Google Maps here - we're obliged to use it as long as we're using Google's
 	// Places API.
-	ctx, span := beeline.StartSpan(ctx, "generate_poi_map")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "generate_poi_map")
+	defer span.End()
 	var mapMarkers []gmaps.Marker
 	for name, coords := range markers {
 		mapMarkers = append(mapMarkers, gmaps.Marker{

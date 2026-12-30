@@ -16,7 +16,7 @@ package assistant
 
 import (
 	"encoding/json"
-	"github.com/honeycombio/beeline-go/wrappers/hnynethttp"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/consent"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/feedback"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
@@ -114,5 +114,11 @@ func (s *Service) handleRobots(rw http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) ListenAndServe(addr string) error {
-	return http.ListenAndServe(addr, hnynethttp.WrapHandler(s.mux))
+	return http.ListenAndServe(addr, otelhttp.NewHandler(
+		s.mux,
+		"bobby",
+		otelhttp.WithSpanNameFormatter(func(operation string, r *http.Request) string {
+			return r.Method + " " + r.URL.Path
+		}),
+	))
 }
