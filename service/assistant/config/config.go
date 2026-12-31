@@ -32,7 +32,6 @@ type Config struct {
 	ExchangeRateApiKey     string
 	RedisURL               string
 	UserIdentificationURL  string
-	HoneycombKey           string
 	DiscordFeedbackURL     string
 	GoogleMapsStaticKey    string
 	GoogleMapsStaticSecret string
@@ -63,7 +62,6 @@ func init() {
 		ExchangeRateApiKey:     os.Getenv("EXCHANGE_RATE_API_KEY"),
 		RedisURL:               os.Getenv("REDIS_URL"),
 		UserIdentificationURL:  os.Getenv("USER_IDENTIFICATION_URL"),
-		HoneycombKey:           os.Getenv("HONEYCOMB_KEY"),
 		DiscordFeedbackURL:     os.Getenv("DISCORD_FEEDBACK_URL"),
 		GoogleMapsStaticKey:    os.Getenv("GOOGLE_MAPS_STATIC_KEY"),
 		GoogleMapsStaticSecret: os.Getenv("GOOGLE_MAPS_STATIC_SECRET"),

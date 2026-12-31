@@ -75,7 +75,15 @@ func CleanHoneycomb(data map[string]any) {
 	}
 }
 
-// Exporter scrubs sensitive HTTP attributes before delegating to the real exporter.
+// urlRegex finds URLs embedded in free text, such as the message of a *url.Error.
+var urlRegex = regexp.MustCompile(`https?://[^\s"]+`)
+
+// cleanText cleans every URL embedded in a free-text string.
+func cleanText(s string) string {
+	return urlRegex.ReplaceAllStringFunc(s, cleanUrl)
+}
+
+// Exporter scrubs sensitive HTTP attributes, and URLs in recorded errors, before delegating to the real exporter.
 // Wrap it around the OTLP exporter: trace.WithBatcher(redact.Exporter{exporter}).
 type Exporter struct{ sdktrace.SpanExporter }
 
@@ -87,13 +95,17 @@ func (e Exporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan
 	return e.SpanExporter.ExportSpans(ctx, out)
 }
 
-// span overrides Attributes() on an otherwise-unchanged ReadOnlySpan.
+// span overrides the parts of a ReadOnlySpan that can contain sensitive data.
 type span struct {
 	sdktrace.ReadOnlySpan
-	attrs []attribute.KeyValue
+	attrs  []attribute.KeyValue
+	events []sdktrace.Event
+	status sdktrace.Status
 }
 
 func (s span) Attributes() []attribute.KeyValue { return s.attrs }
+func (s span) Events() []sdktrace.Event         { return s.events }
+func (s span) Status() sdktrace.Status          { return s.status }
 
 func redactSpan(s sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
 	attrs := s.Attributes()
@@ -106,7 +118,27 @@ func redactSpan(s sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
 		}
 		out = append(out, a)
 	}
-	return span{s, out}
+	status := s.Status()
+	status.Description = cleanText(status.Description)
+	return span{s, out, redactEvents(s.Events()), status}
+}
+
+// redactEvents cleans URLs in event attributes. RecordError puts the error message there, and errors from
+// http.Client include the full request URL. The input is copied, not modified.
+func redactEvents(events []sdktrace.Event) []sdktrace.Event {
+	out := make([]sdktrace.Event, len(events))
+	for i, e := range events {
+		attrs := make([]attribute.KeyValue, len(e.Attributes))
+		for j, a := range e.Attributes {
+			if a.Value.Type() == attribute.STRING {
+				a.Value = attribute.StringValue(cleanText(a.Value.AsString()))
+			}
+			attrs[j] = a
+		}
+		e.Attributes = attrs
+		out[i] = e
+	}
+	return out
 }
 
 // cleanAttr maps OTel attribute names to the cleaner for that value.
