@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/honeycombio/beeline-go"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
@@ -73,8 +72,8 @@ func init() {
 }
 
 func convertCurrency(ctx context.Context, qt *quota.Tracker, input any) any {
-	ctx, span := beeline.StartSpan(ctx, "convert_currency")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "convert_currency")
+	defer span.End()
 	ccr := input.(*CurrencyConversionRequest)
 
 	if !currencies.IsValidCurrency(ccr.From) {

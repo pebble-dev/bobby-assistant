@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/config"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/query"
 	"net/http"
 	"net/url"
 )
+
+var tracer = otel.Tracer("github.com/pebble-dev/bobby-assistant/service/assistant/util/mapbox")
 
 type FeatureCollection struct {
 	Features []Feature `json:"features"`
@@ -54,26 +57,29 @@ type TimePoint struct {
 }
 
 func GeocodingRequest(ctx context.Context, search string, params url.Values) (*FeatureCollection, error) {
-	ctx, span := beeline.StartSpan(ctx, "mapbox.geocoding")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "mapbox.geocoding")
+	defer span.End()
 	if !params.Has("limit") {
 		params.Set("limit", "1")
 	}
 	params.Set("access_token", config.GetConfig().MapboxKey)
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.mapbox.com/geocoding/v5/mapbox.places/"+url.PathEscape(search)+".json?"+params.Encode(), nil)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	defer resp.Body.Close()
 	var collection FeatureCollection
 	if err := json.NewDecoder(resp.Body).Decode(&collection); err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	return &collection, nil
@@ -120,23 +126,26 @@ func GeocodeWithContext(ctx context.Context, search string) (Location, error) {
 }
 
 func SearchBoxRequest(ctx context.Context, params url.Values) (*FeatureCollection, error) {
-	ctx, span := beeline.StartSpan(ctx, "mapbox.searchbox")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "mapbox.searchbox")
+	defer span.End()
 	params.Set("access_token", config.GetConfig().MapboxKey)
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.mapbox.com/search/searchbox/v1/forward?"+params.Encode(), nil)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	defer resp.Body.Close()
 	var collection FeatureCollection
 	if err := json.NewDecoder(resp.Body).Decode(&collection); err != nil {
-		span.AddField("error", err)
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	return &collection, nil

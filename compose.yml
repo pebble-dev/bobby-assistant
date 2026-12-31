@@ -1,0 +1,13 @@
+services:
+  bobby:
+    image: bobby
+    build:
+      context: .
+      dockerfile: Dockerfile-service
+    env_file: service/.env
+    ports:
+      - "8080:8080"
+    environment:
+      - REDIS_URL=redis://redis:6379
+  redis:
+    image: redis

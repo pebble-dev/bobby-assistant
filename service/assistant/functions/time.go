@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/honeycombio/beeline-go"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
 )
 
@@ -63,8 +62,8 @@ func getTimeThought(args any) string {
 }
 
 func getTimeElsewhere(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
-	ctx, span := beeline.StartSpan(ctx, "get_time_elsewhere")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "get_time_elsewhere")
+	defer span.End()
 	arg := args.(*GetTimeInput)
 	utc := time.Now().UTC().Add(time.Duration(arg.Offset) * time.Second)
 	loc, err := time.LoadLocation(arg.Timezone)

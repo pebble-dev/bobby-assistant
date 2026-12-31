@@ -25,7 +25,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel/attribute"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
 )
@@ -105,9 +105,9 @@ func queryWiki(ctx context.Context, quotaTracker *quota.Tracker, args any) any {
 }
 
 func queryWikiInternal(ctx context.Context, wiki, query string, completeArticle, allowSearch bool) (string, error) {
-	ctx, span := beeline.StartSpan(ctx, "query_wiki")
-	defer span.Send()
-	span.AddField("title", query)
+	ctx, span := tracer.Start(ctx, "query_wiki")
+	defer span.End()
+	span.SetAttributes(attribute.String("title", query))
 	log.Printf("Looking up %s article: %q (complete: %t)\n", wiki, query, completeArticle)
 	qs := url.QueryEscape(query)
 	u := urlMap[wiki] + "w/api.php?action=query&prop=revisions&rvprop=content&format=xml&titles=" + qs + "&rvslots=main"
@@ -157,9 +157,9 @@ func queryWikiInternal(ctx context.Context, wiki, query string, completeArticle,
 }
 
 func searchWiki(ctx context.Context, wiki, query string) ([]string, error) {
-	ctx, span := beeline.StartSpan(ctx, "search_wikipedia")
-	defer span.Send()
-	span.AddField("query", query)
+	ctx, span := tracer.Start(ctx, "search_wikipedia")
+	defer span.End()
+	span.SetAttributes(attribute.String("query", query))
 	log.Printf("Searching %s for %q\n", wiki, query)
 	request, err := http.NewRequestWithContext(ctx, "GET", urlMap[wiki]+"w/api.php?action=opensearch&limit=5&namespace=0&format=json&redirects=resolve&search="+url.QueryEscape(query), nil)
 	if err != nil {

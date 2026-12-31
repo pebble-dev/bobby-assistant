@@ -21,11 +21,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/honeycombio/beeline-go"
+	"go.opentelemetry.io/otel"
 
 	"github.com/pebble-dev/bobby-assistant/service/assistant/llm"
 	"github.com/pebble-dev/bobby-assistant/service/assistant/quota"
 )
+
+var tracer = otel.Tracer("github.com/pebble-dev/bobby-assistant/service/assistant/verifier")
 
 const settingConfidenceThreshold = 0.85
 
@@ -140,8 +142,8 @@ func determineActionsWithService(ctx context.Context, llmService llm.Service, qt
 		return nil, nil
 	}
 
-	ctx, span := beeline.StartSpan(ctx, "determine_actions")
-	defer span.Send()
+	ctx, span := tracer.Start(ctx, "determine_actions")
+	defer span.End()
 
 	// We don't want to hold up the user for too long - if the model is responding slowly, just give up.
 	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, 1500*time.Millisecond)
